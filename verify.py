@@ -1,6 +1,6 @@
 """Offline smoke test plus the regression for a sky-coloured box on the brick wall."""
 from prepare import prepare,local
-from nova import Renderer,read,np
+from nova import Renderer,read,np,marten_pose
 
 def verify():
     prepare()
@@ -11,6 +11,18 @@ def verify():
     r.render(wall)
     assert r.old_tiles.get((62,192))=='spike'
     assert (r.prev[161:176,111:126,2]==108).sum()==0
+    # Compressed row profiles for a normal step and both upside-down kicks.
+    # Mirroring reverses the direction, not the animation phase.
+    for sprite,rows in [
+        (16,[4,6,6,7,9,9,9,9,13,11,12,10,8,7,6]),
+        (18,[4,2,6,9,10,12,11,13,9,9,9,9,7,6,6]),
+        (19,[6,7,8,10,12,11,13,9,9,9,9,7,6,6]),
+        (16,[4,6,6,7,9,9,9,9,7,5,5,4,3,3,4]),
+    ]:
+        body=np.where(np.arange(15)<np.array(rows)[:,None],108,192)
+        assert marten_pose(body)==(sprite,False)
+        assert marten_pose(body[:,::-1])==(sprite,True)
+    assert not np.array_equal(r.smooth_sprite(18,80,56,False)[0],r.smooth_sprite(19,80,56,False)[0])
     # Move only the old sprite pixels over known brickwork to test all alignments.
     sprite=source[186:208,44:60]
     mask=np.isin(sprite[:,:,2],[66,92,255])

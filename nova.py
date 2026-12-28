@@ -13,6 +13,24 @@ UV=[(25,28,302,288),(348,54,573,282),(650,67,904,278),(991,46,1199,284),
     (12,328,311,603),(341,333,616,603),(681,363,886,603),(1051,342,1144,602),
     (34,731,280,902),(320,709,617,838),(635,737,934,846),(994,655,1204,905),
     (42,974,272,1207),(341,965,605,1212),(664,1041,904,1161),(977,979,1210,1202)]
+def marten_pose(body):
+    """Decode Nova's pose directly from the visible rows, including paused frames."""
+    mask=(body==108)|(body==181)|(body==254)
+    rows=mask.sum(axis=1)
+    # Upright, the body widens below the ears. On its back the widest
+    # rows move above the middle and the two foot positions alternate.
+    toe_highlight=np.any(body[1]==254) and not np.any(body[2]==254)
+    feet_up=(rows[3:7].sum()>rows[-7:-3].sum()+3 and
+             rows[3:7].sum()>=30 and (toe_highlight or rows[-1]>=5))
+    if feet_up:
+        sprite=18 if rows[1]<=3 else 19
+        face=mask[-5:]
+    else:
+        sprite=16
+        face=mask[:6]
+    xs=np.nonzero(face)[1]
+    return sprite, bool(len(xs) and xs.mean()>(mask.shape[1]-1)/2)
+
 class Renderer:
     def __init__(self,threads=4,scale=2):
         if scale not in (2,3,4):raise ValueError('scale = 2, 3 or 4')
@@ -24,6 +42,7 @@ class Renderer:
         self.bg=cv2.resize(read(BASE/'mountains.png')[:,:,:3],(480*scale,240*scale),interpolation=cv2.INTER_LANCZOS4)
         self.atlas=read(BASE/'atlas.png')
         self.marten=read(BASE/'marten.png')
+        self.marten_hit=read(BASE/'marten_hit.png')
         self.spikes=read(BASE/'spikes.png')
         with np.load(BASE/'patterns.npz') as db:
             self.names=list(db)
@@ -42,6 +61,7 @@ class Renderer:
         self.scroll=0
         self.phase=None
         self.old_tiles={}
+        self.last_martens=[]
         self.player=None
         self.frame=0
         self.input=np.empty((1,6,240,256),np.float32)
@@ -58,7 +78,10 @@ class Renderer:
     def smooth_sprite(self,id,w,h,flip):
         # Pre-multiply before reducing from the full-resolution atlas. Keeping
         # fractional coverage prevents jagged edges and dark transparent fringes.
-        if id==17:
+        if id in (18,19):
+            start=(id-18)*887
+            src=self.marten_hit[244:712,start+8:start+878].astype(np.float32)
+        elif id==17:
             src=self.spikes[91:1181,65:1189].astype(np.float32)
         elif id==16:
             small=cv2.resize(self.marten,(256,256),interpolation=cv2.INTER_AREA)
@@ -79,7 +102,7 @@ class Renderer:
         if l>=r or t>=b:return
         cut=np.s_[t-y:b-y,l-x:r-x]
         dst=self.screen[t:b,l:r]
-        if id in (0,1,2,3,11,12,13,14,15,16,17):
+        if id in (0,1,2,3,11,12,13,14,15,16,17,18,19):
             premul,inv=self.smooth_sprite(id,w,h,flip)
             blended=cv2.multiply(dst,inv[cut],dtype=cv2.CV_32F)
             cv2.add(blended,premul[cut],dst,dtype=cv2.CV_8U)
@@ -171,6 +194,7 @@ class Renderer:
                      np.count_nonzero(c==12)>350 and np.count_nonzero(c==234)>30)
         if not self.active:
             self.prev=self.phase=self.player=None
+            self.last_martens=[]
             self.scroll=0
             return cv2.resize(a,self.size,interpolation=cv2.INTER_NEAREST)
         self.frame+=1
@@ -195,10 +219,25 @@ class Renderer:
             if not (8<=w<=17 and 12<=h<=17 and 60<=n<=175):continue
             body=c[y:y+h,x:x+w]
             if (body==108).sum()<18 or (body==254).sum()<5:continue
-            head=np.where((body[:7]==108)|(body[:7]==254))[1]
-            flip=bool(len(head) and head.mean()>=w/2)
-            martens.append((x+w//2,y+h,flip))
+            sprite,flip=marten_pose(body)
+            martens.append((x+w//2,y+h,sprite,flip))
             self.restore_under_sprite(a,c,tiles,(x,y,w,h),(108,181,254))
+        # A hit can hide most of the enemy behind Nova. Reuse the most
+        # recent pose only when the remaining sprite colours are still there.
+        if hero:
+            hx,hy,hw,hh=hero
+            for world,py,sprite,flip in self.last_martens:
+                px=world-self.scroll
+                if not (hx-7<=px<hx+hw+7 and hy<py and hy+hh>py-15):continue
+                if any(abs(x-px)<14 and abs(y-py)<10 for x,y,_,_ in martens):continue
+                left,right=max(0,px-7),min(256,px+8)
+                top=max(0,py-15)
+                patch=c[top:py,left:right]
+                if (patch==108).sum()<7 or (patch==254).sum()<2:continue
+                if not 14<=rust[top:py,left:right].sum()<=130:continue
+                martens.append((px,py,sprite,flip))
+                self.restore_under_sprite(a,c,tiles,(left,top,right-left,py-top),(108,181,254))
+        self.last_martens=[(x+self.scroll,y,s,f) for x,y,s,f in martens]
         fire=(c==181).astype(np.uint8)
         fires=[]
         for x,y,w,h,n in cv2.connectedComponentsWithStats(fire)[2][1:].tolist():
@@ -304,7 +343,9 @@ class Renderer:
         cv2.copyTo(cv2.resize(color[17*s:31*s,16*s:30*s],(28,28)),cv2.resize(((icon==66)|(icon==255)).astype(np.uint8),(28,28),interpolation=cv2.INTER_NEAREST),hud[4:32,4:32])
         self.screen[15*s:41*s,14*s:33*s]=cv2.resize(hud,(19*s,26*s),interpolation=cv2.INTER_LINEAR)
         for x,y in groups.get('spike',[]):self.put(17,x,y,16,16)
-        for px,py,flip in martens:self.put(16,px-9,py-17,18,17,flip)
+        for px,py,sprite,flip in martens:
+            if sprite==16:self.put(16,px-9,py-17,18,17,flip)
+            else:self.put(sprite,px-10,py-14,20,14,flip)
         for x,y,w,h in fires:self.put(13,x-1,y-1,w+2,h+2)
         if hero:
             x,y,w,h=hero
