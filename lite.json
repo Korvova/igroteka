@@ -1,0 +1,12 @@
+{
+  "train": 3837,
+  "validation": 460,
+  "epochs": 4,
+  "steps": 1280,
+  "weights": 1424,
+  "seconds": 54.2,
+  "mae_before": 0.5409024357795715,
+  "mae_after": 0.030459284782409668,
+  "max_onnx_diff": 6.258487701416016e-07,
+  "median_inference_ms": 8.478599999762082
+}
